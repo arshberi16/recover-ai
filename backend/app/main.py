@@ -1,4 +1,5 @@
 import os
+import threading
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,8 +30,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-@app.on_event("startup")
-def startup_event():
+def _run_startup_seed():
     try:
         db = SessionLocal()
         try:
@@ -39,6 +39,10 @@ def startup_event():
             db.close()
     except Exception as e:
         print(f"Startup demo data check skipped/warned: {e}")
+
+@app.on_event("startup")
+def startup_event():
+    threading.Thread(target=_run_startup_seed, daemon=True).start()
     print("RecoverAI API Server started successfully.")
 
 # Register API Routers

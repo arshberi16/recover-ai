@@ -14,6 +14,14 @@ SQLALCHEMY_DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./recoverai.db")
 if SQLALCHEMY_DATABASE_URL.startswith("postgres://"):
     SQLALCHEMY_DATABASE_URL = SQLALCHEMY_DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
+# Prefer psycopg2 driver when available (compatible with Supabase PgBouncer transaction pooler)
+if SQLALCHEMY_DATABASE_URL.startswith("postgresql://"):
+    try:
+        import psycopg2  # noqa: F401
+        SQLALCHEMY_DATABASE_URL = SQLALCHEMY_DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
+    except ImportError:
+        pass
+
 # Automatically switch Supabase Session Pooler (port 5432) to Transaction Pooler (port 6543)
 # to prevent (EMAXCONNSESSION) max clients limit on Render!
 if "pooler.supabase.com:5432" in SQLALCHEMY_DATABASE_URL:
@@ -29,6 +37,8 @@ else:
     engine_kwargs["max_overflow"] = 10
     engine_kwargs["pool_timeout"] = 30
     engine_kwargs["pool_recycle"] = 1800
+    if "+psycopg2" not in SQLALCHEMY_DATABASE_URL and ("pooler.supabase.com" in SQLALCHEMY_DATABASE_URL or ":6543" in SQLALCHEMY_DATABASE_URL):
+        engine_kwargs["connect_args"] = {"prepare_threshold": None}
 
 engine = create_engine(SQLALCHEMY_DATABASE_URL, **engine_kwargs)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
