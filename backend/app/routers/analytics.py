@@ -35,21 +35,28 @@ def apply_user_filter(query, user_email: Optional[str]):
     return query.filter(
         or_(
             Customer.email.ilike(email_clean),
-            Customer.phone.ilike(email_clean)
+            Customer.phone.ilike(email_clean),
+            Customer.phone.ilike(f"%{email_clean}%")
         )
     )
 
 @router.get("/kpis", response_model=KPISummary)
 def get_kpis(user_email: Optional[str] = Query(None), db: Session = Depends(get_db)):
-    query = db.query(Transaction).join(Customer)
+    query = db.query(Transaction).join(Customer).filter(Transaction.status.in_(["FAILED", "PENDING"]))
     query = apply_user_filter(query, user_email)
-        
-    txns = query.all()
-    failed = [t for t in txns if t.status in ["FAILED", "PENDING"]]
 
-    rev_at_risk = sum(float(t.amount) for t in failed)
-    pot_recovery = sum(float(t.amount) * ((t.recovery_probability or 70.0) / 100.0) for t in failed)
-    failed_cnt = len(failed)
+    row = query.with_entities(
+        func.coalesce(func.sum(Transaction.amount), 0.0).label("rev_at_risk"),
+        func.coalesce(
+            func.sum(Transaction.amount * (func.coalesce(Transaction.recovery_probability, 70.0) / 100.0)),
+            0.0
+        ).label("pot_recovery"),
+        func.count(Transaction.id).label("failed_cnt")
+    ).first()
+
+    rev_at_risk = float(row.rev_at_risk or 0.0) if row else 0.0
+    pot_recovery = float(row.pot_recovery or 0.0) if row else 0.0
+    failed_cnt = int(row.failed_cnt or 0) if row else 0
     opp_rate = round((pot_recovery / rev_at_risk * 100.0) if rev_at_risk > 0 else 0.0, 1)
 
     return KPISummary(
@@ -70,31 +77,45 @@ def get_revenue_loss_trend(
     db: Session = Depends(get_db)
 ):
     now = datetime.utcnow()
-    result = []
+    start_window = (now - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    end_window = now.replace(hour=23, minute=59, second=59, microsecond=999999)
 
-    for i in range(days - 1, -1, -1):
-        d = now - timedelta(days=i)
-        start_d = d.replace(hour=0, minute=0, second=0, microsecond=0)
-        end_d = d.replace(hour=23, minute=59, second=59, microsecond=999999)
+    day_col = func.date(Transaction.transaction_timestamp)
+    agg_query = db.query(
+        day_col.label("day"),
+        func.coalesce(func.sum(Transaction.amount), 0.0).label("lost"),
+        func.coalesce(
+            func.sum(Transaction.amount * (func.coalesce(Transaction.recovery_probability, 70.0) / 100.0)),
+            0.0
+        ).label("rec"),
+        func.count(Transaction.id).label("cnt")
+    ).join(Customer).filter(
+        Transaction.transaction_timestamp >= start_window,
+        Transaction.transaction_timestamp <= end_window,
+        Transaction.status.in_(["FAILED", "PENDING"])
+    )
+    agg_query = apply_user_filter(agg_query, user_email)
+    rows = agg_query.group_by(day_col).all()
 
-        query = db.query(Transaction).join(Customer).filter(
-            Transaction.transaction_timestamp >= start_d,
-            Transaction.transaction_timestamp <= end_d,
-            Transaction.status.in_(["FAILED", "PENDING"])
+    by_day = {}
+    for r in rows:
+        day_key = r.day.strftime("%Y-%m-%d") if hasattr(r.day, "strftime") else str(r.day)
+        by_day[day_key] = (
+            float(r.lost or 0.0),
+            float(r.rec or 0.0),
+            int(r.cnt or 0)
         )
 
-        query = apply_user_filter(query, user_email)
-
-        day_txns = query.all()
-
-        lost = sum(float(t.amount) for t in day_txns)
-        rec = sum(float(t.amount) * ((t.recovery_probability or 70.0) / 100.0) for t in day_txns)
-
+    result = []
+    for i in range(days - 1, -1, -1):
+        d = now - timedelta(days=i)
+        day_key = d.strftime("%Y-%m-%d")
+        lost, rec, cnt = by_day.get(day_key, (0.0, 0.0, 0))
         result.append({
             "date": d.strftime("%b %d"),
             "revenue_lost": round(lost, 2),
             "potential_recovered": round(rec, 2),
-            "failed_count": len(day_txns)
+            "failed_count": cnt
         })
 
     return result

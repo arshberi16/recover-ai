@@ -5,7 +5,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { Sidebar } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
 import { AuthModal } from './components/auth/AuthModal';
-import { fetchRecoveryQueue, fetchRecoveryQueueCount } from './services/api';
+import { fetchRecoveryQueue, fetchRecoveryQueueCount, prefetchCoreData } from './services/api';
 
 import { DashboardPage } from './pages/DashboardPage';
 import { TransactionsPage } from './pages/TransactionsPage';
@@ -49,6 +49,9 @@ function MainContent() {
 
   useEffect(() => {
     refreshQueueCount();
+    if (user) {
+      prefetchCoreData();
+    }
     const handleRefresh = () => refreshQueueCount();
     window.addEventListener('recoverai_refresh_data', handleRefresh);
     return () => window.removeEventListener('recoverai_refresh_data', handleRefresh);

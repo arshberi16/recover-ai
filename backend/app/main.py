@@ -31,6 +31,14 @@ app.add_middleware(
 
 @app.on_event("startup")
 def startup_event():
+    try:
+        db = SessionLocal()
+        try:
+            seed_database_if_empty(db)
+        finally:
+            db.close()
+    except Exception as e:
+        print(f"Startup demo data check skipped/warned: {e}")
     print("RecoverAI API Server started successfully.")
 
 # Register API Routers

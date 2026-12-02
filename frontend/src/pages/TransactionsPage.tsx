@@ -15,7 +15,15 @@ import {
   Trash2
 } from 'lucide-react';
 import type { Transaction } from '../types';
-import { fetchTransactions, ingestTransaction, deleteTransaction } from '../services/api';
+import {
+  fetchTransactions,
+  ingestTransaction,
+  deleteTransaction,
+  buildTransactionsSearchParams,
+  getCachedValue,
+  clearApiCache,
+  seedSampleTransactions
+} from '../services/api';
 import { Card } from '../components/ui/Card';
 import { StatusBadge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
@@ -62,6 +70,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
 
   // Filter States
   const [search, setSearch] = useState(initialSearch);
+  const [debouncedSearch, setDebouncedSearch] = useState(initialSearch);
   const [paymentMethod, setPaymentMethod] = useState<string>('All');
   const [failureReason, setFailureReason] = useState<string>('All');
   const [status, setStatus] = useState<string>('All');
@@ -75,10 +84,44 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
   const [sortBy, setSortBy] = useState<string>('transaction_timestamp');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(1);
+  const [seedingSample, setSeedingSample] = useState(false);
   const limit = 10;
+
+  // Hydrate immediately from cache on mount if default filters match
+  useEffect(() => {
+    const sp = buildTransactionsSearchParams({
+      search: debouncedSearch,
+      payment_method: paymentMethod,
+      failure_reason: failureReason,
+      status,
+      priority_level: priorityLevel,
+      start_date: startDate,
+      end_date: endDate,
+      sort_by: sortBy,
+      sort_order: sortOrder,
+      page,
+      limit
+    });
+    const cached = getCachedValue<{ items: Transaction[]; total: number }>(`txns_${sp.toString()}`);
+    if (cached) {
+      setTransactions(cached.items || []);
+      setTotalCount(cached.total || 0);
+      setLoading(false);
+    }
+  }, []);
+
+  // Debounce search input so typing doesn't spam API requests per keystroke
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   const handleDatePresetChange = (preset: string) => {
     setDatePreset(preset);
+    setPage(1);
     const now = new Date();
     
     if (preset === 'All') {
@@ -99,25 +142,40 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
     }
   };
 
-  const loadData = async () => {
-    if (transactions.length === 0) {
+  const loadData = async (forceRefresh = false) => {
+    if (forceRefresh) {
+      clearApiCache();
+    }
+
+    const queryParams = {
+      search: debouncedSearch,
+      payment_method: paymentMethod,
+      failure_reason: failureReason,
+      status,
+      priority_level: priorityLevel,
+      start_date: startDate,
+      end_date: endDate,
+      sort_by: sortBy,
+      sort_order: sortOrder,
+      page,
+      limit
+    };
+
+    const sp = buildTransactionsSearchParams(queryParams);
+    const cached = !forceRefresh ? getCachedValue<{ items: Transaction[]; total: number }>(`txns_${sp.toString()}`) : null;
+    if (cached) {
+      setTransactions(cached.items || []);
+      setTotalCount(cached.total || 0);
+      setLoading(false);
+      return;
+    }
+
+    if (transactions.length === 0 || forceRefresh) {
       setLoading(true);
     }
 
     try {
-      const res = await fetchTransactions({
-        search,
-        payment_method: paymentMethod,
-        failure_reason: failureReason,
-        status,
-        priority_level: priorityLevel,
-        start_date: startDate,
-        end_date: endDate,
-        sort_by: sortBy,
-        sort_order: sortOrder,
-        page,
-        limit
-      });
+      const res = await fetchTransactions(queryParams);
       setTransactions(res.items || []);
       setTotalCount(res.total || 0);
     } catch (err) {
@@ -127,15 +185,31 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
     }
   };
 
+  const handleSeedSampleData = async () => {
+    setSeedingSample(true);
+    try {
+      const res = await seedSampleTransactions(150);
+      setToastMsg(res.message || 'Added 150 fresh sample transactions!');
+      setPage(1);
+      await loadData(true);
+    } catch (err: any) {
+      setToastMsg(`Failed to add sample data: ${err.message}`);
+    } finally {
+      setSeedingSample(false);
+      setTimeout(() => setToastMsg(null), 5000);
+    }
+  };
+
   useEffect(() => {
     if (initialSearch !== undefined) {
       setSearch(initialSearch);
+      setDebouncedSearch(initialSearch);
     }
   }, [initialSearch]);
 
   useEffect(() => {
     loadData();
-  }, [search, paymentMethod, failureReason, status, priorityLevel, startDate, endDate, sortBy, sortOrder, page]);
+  }, [debouncedSearch, paymentMethod, failureReason, status, priorityLevel, startDate, endDate, sortBy, sortOrder, page]);
 
   const handleSort = (field: string) => {
     if (sortBy === field) {
@@ -201,7 +275,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
             Searchable log of all failed, recovered, and pending transactions with AI recovery scores.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="primary"
             size="sm"
@@ -218,7 +292,16 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
           >
             + Ingest Custom Txn
           </Button>
-          <Button variant="outline" size="sm" icon={<RefreshCw className="w-4 h-4" />} onClick={loadData}>
+          <Button
+            variant="outline"
+            size="sm"
+            loading={seedingSample}
+            icon={<Sparkles className="w-4 h-4 text-blue-500" />}
+            onClick={handleSeedSampleData}
+          >
+            + Add Sample Data
+          </Button>
+          <Button variant="outline" size="sm" icon={<RefreshCw className="w-4 h-4" />} onClick={() => loadData(true)}>
             Refresh
           </Button>
         </div>
@@ -243,14 +326,14 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
           <div>
             <select
               value={paymentMethod}
-              onChange={(e) => setPaymentMethod(e.target.value)}
+              onChange={(e) => { setPaymentMethod(e.target.value); setPage(1); }}
               className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-200 focus:outline-none"
             >
               <option value="All">All Payment Methods</option>
               <option value="UPI">UPI</option>
               <option value="Credit Card">Credit Card</option>
               <option value="Debit Card">Debit Card</option>
-              <option value="Net Banking">Net Banking</option>
+              <option value="NetBanking">Net Banking</option>
               <option value="Wallet">Wallet</option>
             </select>
           </div>
@@ -259,16 +342,18 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
           <div>
             <select
               value={failureReason}
-              onChange={(e) => setFailureReason(e.target.value)}
+              onChange={(e) => { setFailureReason(e.target.value); setPage(1); }}
               className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-200 focus:outline-none"
             >
               <option value="All">All Failure Reasons</option>
-              <option value="Insufficient Funds">Insufficient Funds</option>
+              <option value="Bank Timeout">Bank Timeout</option>
               <option value="Bank Decline">Bank Decline</option>
+              <option value="Insufficient Funds">Insufficient Funds</option>
               <option value="Network Error">Network Error</option>
-              <option value="Timeout">Timeout</option>
-              <option value="Authentication Failure">Authentication Failure</option>
-              <option value="User Abandonment">User Abandonment</option>
+              <option value="Payment Gateway Error">Payment Gateway Error</option>
+              <option value="Card Expired">Card Expired</option>
+              <option value="Daily Limit Exceeded">Daily Limit Exceeded</option>
+              <option value="Authentication Failed">Authentication Failed</option>
             </select>
           </div>
 
@@ -276,13 +361,15 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
           <div>
             <select
               value={status}
-              onChange={(e) => setStatus(e.target.value)}
+              onChange={(e) => { setStatus(e.target.value); setPage(1); }}
               className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-200 focus:outline-none"
             >
               <option value="All">All Statuses</option>
               <option value="Failed">Failed</option>
               <option value="Recovered">Recovered</option>
               <option value="Pending Retry">Pending Retry</option>
+              <option value="Success">Success</option>
+              <option value="Lost">Lost</option>
             </select>
           </div>
 
@@ -290,7 +377,7 @@ export const TransactionsPage: React.FC<TransactionsPageProps> = ({
           <div>
             <select
               value={priorityLevel}
-              onChange={(e) => setPriorityLevel(e.target.value)}
+              onChange={(e) => { setPriorityLevel(e.target.value); setPage(1); }}
               className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-xs text-slate-800 dark:text-slate-200 focus:outline-none"
             >
               <option value="All">All Priorities</option>

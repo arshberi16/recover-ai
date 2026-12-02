@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, Float, Integer, Numeric, Boolean, DateTime, ForeignKey, Text, JSON
+from sqlalchemy import Column, String, Float, Integer, Numeric, Boolean, DateTime, ForeignKey, Text, JSON, Index
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from app.database import Base
@@ -33,7 +33,7 @@ class Customer(Base):
     customer_code = Column(String, unique=True, nullable=False, index=True)
     name = Column(String, nullable=False)
     email = Column(String, nullable=False, index=True)
-    phone = Column(String, nullable=True)
+    phone = Column(String, nullable=True, index=True)
     customer_segment = Column(String, default="Regular") # Premium, Regular, New, High Risk
     historical_success_rate = Column(Float, default=85.0)
     success_rate = Column(Float, default=85.0) # Compatibility alias
@@ -55,7 +55,7 @@ class Transaction(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     merchant_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     transaction_id = Column(String, unique=True, nullable=False, index=True)
-    customer_id = Column(UUID(as_uuid=True), ForeignKey("customers.id", ondelete="CASCADE"), nullable=False)
+    customer_id = Column(UUID(as_uuid=True), ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
     amount = Column(Numeric(14, 2), nullable=False)
     currency = Column(String, default="INR")
     payment_method = Column(String, nullable=False) # UPI, Credit Card, Debit Card, NetBanking, Wallet
@@ -68,8 +68,8 @@ class Transaction(Base):
 
     # ML prediction fields
     recovery_probability = Column(Float, nullable=True)
-    priority_score = Column(Float, nullable=True)
-    priority_level = Column(String, nullable=True) # High, Medium, Low
+    priority_score = Column(Float, nullable=True, index=True)
+    priority_level = Column(String, nullable=True, index=True) # High, Medium, Low
     recommended_action = Column(String, nullable=True)
 
     # Recovery tracking fields
@@ -79,6 +79,12 @@ class Transaction(Base):
     # Audit timestamps
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    __table_args__ = (
+        Index("ix_txn_status_ts", "status", "transaction_timestamp"),
+        Index("ix_txn_customer_status_ts", "customer_id", "status", "transaction_timestamp"),
+        Index("ix_txn_customer_priority", "customer_id", "priority_score"),
+    )
 
     # Relationships
     customer = relationship("Customer", back_populates="transactions")

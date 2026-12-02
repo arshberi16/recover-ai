@@ -167,21 +167,71 @@ export async function fetchRecoveryQueueCount(): Promise<number> {
   });
 }
 
-export async function fetchTransactions(params?: any): Promise<{ items: Transaction[]; total: number; page: number }> {
-  const searchParams = new URLSearchParams(params);
+export function buildTransactionsSearchParams(params?: any): URLSearchParams {
+  const cleanParams: Record<string, string> = {};
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== null && v !== '') {
+        cleanParams[k] = String(v);
+      }
+    }
+  }
+
+  // Normalize status so that database (storing FAILED, RECOVERED, PENDING) matches immediately
+  if (cleanParams.status && cleanParams.status !== 'All') {
+    const s = cleanParams.status.toUpperCase();
+    if (s === 'FAILED' || s === 'FAIL') cleanParams.status = 'FAILED';
+    else if (s === 'RECOVERED') cleanParams.status = 'RECOVERED';
+    else if (s === 'SUCCESS') cleanParams.status = 'SUCCESS';
+    else if (s === 'LOST') cleanParams.status = 'LOST';
+    else if (s.includes('PENDING')) cleanParams.status = 'PENDING';
+  }
+
+  const searchParams = new URLSearchParams(cleanParams);
   const email = localStorage.getItem('recoverai_user_email');
   if (email && !searchParams.has('user_email')) {
     searchParams.append('user_email', email);
   }
-  const cacheKey = `txns_${searchParams.toString()}`;
-  const cached = getCached<{ items: Transaction[]; total: number; page: number }>(cacheKey);
-  if (cached) return cached;
+  return searchParams;
+}
 
-  const res = await fetch(`${API_BASE_URL}/transactions?${searchParams.toString()}`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to fetch transactions from database`);
+export async function fetchTransactions(params?: any): Promise<{ items: Transaction[]; total: number; page: number }> {
+  const searchParams = buildTransactionsSearchParams(params);
+  const cacheKey = `txns_${searchParams.toString()}`;
+  return fetchWithDeduplication(cacheKey, async () => {
+    const res = await fetch(`${API_BASE_URL}/transactions?${searchParams.toString()}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to fetch transactions from database`);
+    return await res.json();
+  });
+}
+
+export async function seedSampleTransactions(count = 150): Promise<{ success: boolean; inserted: number; message: string }> {
+  const p = getUserEmailParam();
+  const res = await fetch(`${API_BASE_URL}/transactions/seed-sample?count=${count}&${p}`, {
+    method: 'POST'
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to seed sample transactions`);
   const data = await res.json();
-  setCached(cacheKey, data);
+  triggerGlobalDataRefresh();
   return data;
+}
+
+export function prefetchCoreData(): void {
+  const email = localStorage.getItem('recoverai_user_email');
+  if (!email) return;
+
+  fetchTransactions({
+    payment_method: 'All',
+    failure_reason: 'All',
+    status: 'All',
+    priority_level: 'All',
+    sort_by: 'transaction_timestamp',
+    sort_order: 'desc',
+    page: 1,
+    limit: 10
+  }).catch(() => {});
+
+  fetchRecoveryQueue('All').catch(() => {});
 }
 
 export async function clearTransactions(targetEmail?: string): Promise<{ success: boolean; message: string }> {
@@ -205,14 +255,11 @@ export async function fetchRecoveryQueue(priority?: string): Promise<Transaction
     searchParams.append('user_email', email);
   }
   const cacheKey = `queue_${searchParams.toString()}`;
-  const cached = getCached<Transaction[]>(cacheKey);
-  if (cached) return cached;
-
-  const res = await fetch(`${API_BASE_URL}/transactions/queue?${searchParams.toString()}`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to fetch recovery queue from database`);
-  const data = await res.json();
-  setCached(cacheKey, data);
-  return data;
+  return fetchWithDeduplication(cacheKey, async () => {
+    const res = await fetch(`${API_BASE_URL}/transactions/queue?${searchParams.toString()}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to fetch recovery queue from database`);
+    return await res.json();
+  });
 }
 
 export async function executeRecoveryAction(

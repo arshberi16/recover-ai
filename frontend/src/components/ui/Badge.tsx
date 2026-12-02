@@ -47,9 +47,12 @@ export const PriorityBadge: React.FC<{ level: PriorityLevel }> = ({ level }) => 
   return <Badge variant="low">Low Priority</Badge>;
 };
 
-export const StatusBadge: React.FC<{ status: TransactionStatus }> = ({ status }) => {
-  if (status === 'Recovered') return <Badge variant="recovered">Recovered</Badge>;
-  if (status === 'Pending Retry') return <Badge variant="pending">Pending Retry</Badge>;
-  if (status === 'Failed') return <Badge variant="failed">Failed</Badge>;
+export const StatusBadge: React.FC<{ status: TransactionStatus | string }> = ({ status }) => {
+  const s = (status || '').toUpperCase().trim();
+  if (s === 'RECOVERED') return <Badge variant="recovered">Recovered</Badge>;
+  if (s === 'SUCCESS') return <Badge variant="recovered">Success</Badge>;
+  if (s === 'PENDING' || s === 'PENDING RETRY') return <Badge variant="pending">Pending Retry</Badge>;
+  if (s === 'FAILED') return <Badge variant="failed">Failed</Badge>;
+  if (s === 'LOST' || s === 'ABANDONED') return <Badge variant="low">{s === 'LOST' ? 'Lost' : 'Abandoned'}</Badge>;
   return <Badge variant="default">{status}</Badge>;
 };

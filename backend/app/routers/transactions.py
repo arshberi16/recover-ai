@@ -2,11 +2,12 @@ import uuid
 from datetime import datetime
 from typing import Optional, List
 from fastapi import APIRouter, Depends, Query, HTTPException
-from sqlalchemy.orm import Session
-from sqlalchemy import or_, desc, asc
+from sqlalchemy.orm import Session, contains_eager, joinedload
+from sqlalchemy import or_, desc, asc, func
 from app.database import get_db
 from app.models import Transaction, Customer, PaymentAttempt, RecoveryPrediction, RecoveryAction
 from app.schemas import TransactionSchema
+from app.data_generator import generate_sample_transactions_batch, seed_admin_demo_data
 
 router = APIRouter(prefix="/api/transactions", tags=["Transactions Registry"])
 
@@ -41,6 +42,26 @@ def clear_user_transactions(user_email: Optional[str] = Query(None), db: Session
     db.commit()
     return {"success": True, "message": f"Cleared {deleted_count} transaction records for account {user_email}."}
 
+
+@router.post("/seed-sample")
+def seed_fresh_sample_transactions(
+    count: int = Query(150, ge=10, le=1000),
+    user_email: Optional[str] = Query(None),
+    db: Session = Depends(get_db)
+):
+    """
+    Generates fresh realistic sample transactions with timestamps spanning today and the last 30 days.
+    Also refreshes any aged demo timestamps so dashboards and filters stay current.
+    """
+    email_clean = (user_email or "admin@recoverai.io").strip().lower()
+    if email_clean in ["test", "test@recoverai.io", "admin", "admin@recoverai.io"]:
+        seed_admin_demo_data(db, force=False, target_count=1200)
+        inserted = generate_sample_transactions_batch(db, count=count, owner_email="admin@recoverai.io", days_span=30)
+        return {"success": True, "inserted": inserted, "message": f"Added {inserted} fresh sample transactions up to today!"}
+
+    inserted = generate_sample_transactions_batch(db, count=count, owner_email=email_clean, days_span=30)
+    return {"success": True, "inserted": inserted, "message": f"Added {inserted} fresh sample transactions for {email_clean}!"}
+
 def apply_account_filter(query, user_email: Optional[str]):
     if not user_email or not user_email.strip():
         return query.filter(Customer.phone == "__NONE__")
@@ -60,7 +81,8 @@ def apply_account_filter(query, user_email: Optional[str]):
     return query.filter(
         or_(
             Customer.email.ilike(email_clean),
-            Customer.phone.ilike(email_clean)
+            Customer.phone.ilike(email_clean),
+            Customer.phone.ilike(f"%{email_clean}%")
         )
     )
 
@@ -95,17 +117,62 @@ def get_transactions(
         )
 
     if payment_method and payment_method != "All":
-        query = query.filter(Transaction.payment_method == payment_method)
+        if payment_method.replace(" ", "").lower() == "netbanking":
+            query = query.filter(Transaction.payment_method.in_(["Net Banking", "NetBanking"]))
+        else:
+            query = query.filter(Transaction.payment_method == payment_method)
 
     if failure_reason and failure_reason != "All":
-        query = query.filter(Transaction.failure_reason == failure_reason)
+        clean_reason = failure_reason.strip()
+        if clean_reason in ["Timeout", "Bank Timeout"]:
+            query = query.filter(or_(
+                Transaction.failure_reason == "Bank Timeout",
+                Transaction.failure_reason == "Timeout",
+                Transaction.failure_reason.ilike("%timeout%")
+            ))
+        elif clean_reason in ["Authentication Failure", "Authentication Failed"]:
+            query = query.filter(or_(
+                Transaction.failure_reason == "Authentication Failure",
+                Transaction.failure_reason == "Authentication Failed",
+                Transaction.failure_reason.ilike("%auth%")
+            ))
+        else:
+            query = query.filter(or_(
+                Transaction.failure_reason == clean_reason,
+                Transaction.failure_reason.ilike(f"%{clean_reason}%")
+            ))
 
     if status and status != "All":
-        query = query.filter(Transaction.status == status)
+        clean_status = status.strip().upper()
+        if clean_status in ["FAILED", "FAIL"]:
+            query = query.filter(or_(
+                Transaction.status == "FAILED",
+                Transaction.status == "Failed",
+                Transaction.status.ilike("failed")
+            ))
+        elif clean_status in ["RECOVERED", "RECOVER"]:
+            query = query.filter(or_(
+                Transaction.status == "RECOVERED",
+                Transaction.status == "Recovered",
+                Transaction.status.ilike("recovered")
+            ))
+        elif "PENDING" in clean_status:
+            query = query.filter(or_(
+                Transaction.status == "PENDING",
+                Transaction.status == "Pending",
+                Transaction.status == "Pending Retry",
+                Transaction.status == "PENDING RETRY",
+                Transaction.status.ilike("%pending%")
+            ))
+        else:
+            query = query.filter(Transaction.status.ilike(status.strip()))
 
     if priority_level and priority_level not in ["All", "All Priorities"]:
         clean_priority = priority_level.replace(" Priority", "").strip()
-        query = query.filter(Transaction.priority_level == clean_priority)
+        query = query.filter(or_(
+            Transaction.priority_level == clean_priority,
+            Transaction.priority_level.ilike(clean_priority)
+        ))
 
     if bank_name and bank_name != "All":
         query = query.filter(Transaction.bank_name == bank_name)
@@ -135,8 +202,23 @@ def get_transactions(
     else:
         query = query.order_by(desc(sort_col))
 
-    total = query.count()
-    items = query.offset((page - 1) * limit).limit(limit).all()
+    # Single-roundtrip fetch: reuse the existing Customer JOIN via contains_eager
+    # and compute total rows via SQL window function to eliminate N+1 and extra COUNT queries.
+    offset_val = (page - 1) * limit
+    windowed_rows = (
+        query.options(contains_eager(Transaction.customer))
+        .add_columns(func.count(Transaction.id).over().label("total_count"))
+        .offset(offset_val)
+        .limit(limit)
+        .all()
+    )
+
+    if windowed_rows:
+        total = int(windowed_rows[0][1] or 0)
+        items = [row[0] for row in windowed_rows]
+    else:
+        items = []
+        total = 0 if page == 1 else query.count()
 
     serialized_items = []
     for item in items:
@@ -159,7 +241,12 @@ def get_recovery_queue(
     limit: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db)
 ):
-    query = db.query(Transaction).join(Customer).filter(Transaction.status.in_(["FAILED", "PENDING"]))
+    query = (
+        db.query(Transaction)
+        .join(Customer)
+        .options(contains_eager(Transaction.customer))
+        .filter(Transaction.status.in_(["FAILED", "PENDING"]))
+    )
     query = apply_account_filter(query, user_email)
 
     if priority and priority not in ["All", "All Priorities"]:
@@ -186,9 +273,9 @@ def get_recovery_queue_count(user_email: Optional[str] = Query(None), db: Sessio
 @router.get("/{id}", response_model=TransactionSchema)
 def get_transaction_by_id(id: str, db: Session = Depends(get_db)):
     if is_valid_uuid(id):
-        txn = db.query(Transaction).filter(Transaction.id == uuid.UUID(id)).first()
+        txn = db.query(Transaction).options(joinedload(Transaction.customer)).filter(Transaction.id == uuid.UUID(id)).first()
     else:
-        txn = db.query(Transaction).filter(Transaction.transaction_id == id).first()
+        txn = db.query(Transaction).options(joinedload(Transaction.customer)).filter(Transaction.transaction_id == id).first()
 
     if not txn:
         raise HTTPException(status_code=404, detail="Transaction not found")

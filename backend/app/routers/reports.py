@@ -29,7 +29,8 @@ def apply_report_user_filter(query, user_email: Optional[str]):
     return query.filter(
         or_(
             Customer.email.ilike(email_clean),
-            Customer.phone.ilike(email_clean)
+            Customer.phone.ilike(email_clean),
+            Customer.phone.ilike(f"%{email_clean}%")
         )
     )
 
