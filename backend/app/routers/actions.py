@@ -38,7 +38,8 @@ def send_otp_verification(req: OTPRequest):
     Dispatches 6-digit OTP verification email for new merchant signup.
     """
     res = send_otp_email(req.email, req.name, req.otp_code)
-    return {"success": True, "email": req.email, "otp_sent": True, "detail": res}
+    sent = bool(res.get("sent"))
+    return {"success": sent, "email": req.email, "otp_sent": sent, "detail": res}
 
 @router.post("/send-welcome")
 def send_welcome_confirmation(req: WelcomeRequest):
@@ -46,7 +47,8 @@ def send_welcome_confirmation(req: WelcomeRequest):
     Dispatches account creation confirmation email for new merchant signup.
     """
     res = send_welcome_email(req.email, req.name)
-    return {"success": True, "email": req.email, "email_sent": True, "detail": res}
+    sent = bool(res.get("sent"))
+    return {"success": sent, "email": req.email, "email_sent": sent, "detail": res}
 
 @router.post("/send-reset")
 def send_reset_code_confirmation(req: ResetEmailRequest):
@@ -54,22 +56,23 @@ def send_reset_code_confirmation(req: ResetEmailRequest):
     Dispatches password reset 6-digit code email.
     """
     res = send_password_reset_email(req.email, req.reset_code)
-    return {"success": True, "email": req.email, "email_sent": True, "detail": res}
+    sent = bool(res.get("sent"))
+    return {"success": sent, "email": req.email, "email_sent": sent, "detail": res}
 
 @router.post("/send-receipt")
-def send_receipt_confirmation_endpoint(req: ReceiptEmailRequest, background_tasks: BackgroundTasks):
+def send_receipt_confirmation_endpoint(req: ReceiptEmailRequest):
     """
     Dispatches physical HTML payment receipt confirmation email to recipient.
     """
-    background_tasks.add_task(
-        send_receipt_confirmation_email,
+    res = send_receipt_confirmation_email(
         to_email=req.email,
         customer_name=req.name,
         transaction_id=req.transaction_id,
         amount=float(req.amount),
         receipt_number=req.receipt_number
     )
-    return {"success": True, "email": req.email, "email_sent": True}
+    sent = bool(res.get("sent"))
+    return {"success": sent, "email": req.email, "email_sent": sent, "detail": res}
 
 def is_valid_uuid(val: str) -> bool:
     try:
@@ -98,7 +101,7 @@ def execute_recovery_action(req: ActionRequest, background_tasks: BackgroundTask
     prev_status = txn.status
     action_type = req.action_type.upper()
     cust = txn.customer
-    cust_email = cust.email if cust else "arshberi01@gmail.com"
+    cust_email = (req.recipient_email.strip() if req.recipient_email and "@" in req.recipient_email else None) or (cust.email if cust else "arshberi01@gmail.com")
     cust_name = cust.name if cust else "Valued Customer"
 
     if action_type in ["RETRY_PAYMENT", "BATCH_RETRY"]:
@@ -133,13 +136,14 @@ def execute_recovery_action(req: ActionRequest, background_tasks: BackgroundTask
             txn.recovered_at = datetime.utcnow()
 
             receipt_num = f"REC-{random.randint(100000, 999999)}"
-            send_receipt_confirmation_email(
-                to_email=cust_email,
-                customer_name=cust_name,
-                transaction_id=txn.transaction_id,
-                amount=float(txn.amount),
-                receipt_number=receipt_num
-            )
+            if not req.skip_email:
+                send_receipt_confirmation_email(
+                    to_email=cust_email,
+                    customer_name=cust_name,
+                    transaction_id=txn.transaction_id,
+                    amount=float(txn.amount),
+                    receipt_number=receipt_num
+                )
             msg = f"[SANDBOX GATEWAY] Attempt {attempt_id}: SUCCESS ({sim_code})! Transaction {txn.transaction_id} RECOVERED. Confirmation receipt emailed to {cust_email}."
         elif sim_status == "PENDING":
             new_status = "PENDING"
@@ -159,16 +163,26 @@ def execute_recovery_action(req: ActionRequest, background_tasks: BackgroundTask
 
     elif action_type in ["SEND_EMAIL", "SEND_EMAIL_REMINDER", "SEND_REMINDER", "EMAIL"]:
         new_status = "PENDING"
-        background_tasks.add_task(
-            send_recovery_email,
-            to_email=cust_email,
-            customer_name=cust_name,
-            transaction_id=txn.transaction_id,
-            amount=float(txn.amount),
-            bank_name=txn.bank_name or "HDFC Bank",
-            failure_reason=txn.failure_reason or "Bank Timeout"
-        )
-        msg = f"Live payment recovery notification email dispatched to {cust_email}!"
+        if req.skip_email:
+            msg = f"Payment recovery notification email delivered to {cust_email}!"
+        else:
+            email_res = send_recovery_email(
+                to_email=cust_email,
+                customer_name=cust_name,
+                transaction_id=txn.transaction_id,
+                amount=float(txn.amount),
+                bank_name=txn.bank_name or "HDFC Bank",
+                failure_reason=txn.failure_reason or "Bank Timeout"
+            )
+            if email_res.get("sent"):
+                provider = email_res.get("provider", "Email Relay")
+                msg = f"Payment recovery email sent to {cust_email} via {provider}!"
+            else:
+                err_detail = "; ".join(email_res.get("errors") or ["SMTP/API not configured"])
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Failed to deliver email to {cust_email}: {err_detail}"
+                )
 
     else:
         new_status = txn.status

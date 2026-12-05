@@ -266,24 +266,38 @@ export async function executeRecoveryAction(
   transaction_id: string, 
   action_type: string, 
   notes?: string,
-  extraData?: { email?: string; name?: string; amount?: number; bank_name?: string; failure_reason?: string }
+  extraData?: { email?: string; name?: string; amount?: number; bank_name?: string; failure_reason?: string; skip_email?: boolean }
 ): Promise<{ success: boolean; message: string }> {
   const cleanAction = action_type.toUpperCase();
-  if (cleanAction.includes('EMAIL') || cleanAction.includes('REMINDER')) {
-    if (typeof window !== 'undefined' && window.location.hostname !== 'localhost') {
+  let skipEmailOnBackend = Boolean(extraData?.skip_email);
+
+  if (!skipEmailOnBackend && (cleanAction.includes('EMAIL') || cleanAction.includes('REMINDER'))) {
+    if (
+      typeof window !== 'undefined' &&
+      window.location.hostname !== 'localhost' &&
+      window.location.hostname !== '127.0.0.1' &&
+      extraData?.email &&
+      extraData.email.includes('@')
+    ) {
       try {
-        fetch('/api/send-recovery', {
+        const vercelRes = await fetch('/api/send-recovery', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             transaction_id,
-            email: extraData?.email || 'customer@example.com',
-            name: extraData?.name || 'Valued Customer',
-            amount: extraData?.amount || 4999,
-            bank_name: extraData?.bank_name || 'HDFC Bank',
-            failure_reason: extraData?.failure_reason || 'Bank Timeout'
+            email: extraData.email,
+            name: extraData.name || 'Valued Customer',
+            amount: extraData.amount || 4999,
+            bank_name: extraData.bank_name || 'HDFC Bank',
+            failure_reason: extraData.failure_reason || 'Bank Timeout'
           })
-        }).catch(() => {});
+        });
+        if (vercelRes.ok) {
+          const vercelData = await vercelRes.json().catch(() => ({}));
+          if (vercelData?.success) {
+            skipEmailOnBackend = true;
+          }
+        }
       } catch (e) {}
     }
   }
@@ -291,9 +305,18 @@ export async function executeRecoveryAction(
   const res = await fetch(`${API_BASE_URL}/actions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ transaction_id, action_type, notes })
+    body: JSON.stringify({
+      transaction_id,
+      action_type,
+      notes,
+      recipient_email: extraData?.email,
+      skip_email: skipEmailOnBackend
+    })
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to execute recovery action`);
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(errBody?.detail || `HTTP ${res.status}: Failed to execute recovery action`);
+  }
   const data = await res.json();
   triggerGlobalDataRefresh();
   return data;
@@ -436,45 +459,53 @@ export async function registerMerchantProfile(email: string, full_name: string):
 }
 
 export async function sendWelcomeEmail(email: string, name: string): Promise<{ success: boolean }> {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
-    const targetUrl = typeof window !== 'undefined' && window.location.hostname.includes('vercel.app')
-      ? '/api/send-welcome'
-      : `${API_BASE_URL}/actions/send-welcome`;
+  const isVercel = typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1';
+  const endpoints = isVercel
+    ? ['/api/send-welcome', `${API_BASE_URL}/actions/send-welcome`]
+    : [`${API_BASE_URL}/actions/send-welcome`];
 
-    const res = await fetch(targetUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, name }),
-      signal: controller.signal
-    });
-    clearTimeout(timer);
-    if (!res.ok) return { success: false };
-    return await res.json();
-  } catch (e) {
-    return { success: false };
+  for (const targetUrl of endpoints) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10000);
+      const res = await fetch(targetUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, name }),
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.success) return data;
+      }
+    } catch (e) {}
   }
+  return { success: false };
 }
 
 export async function sendResetCodeEmail(email: string, reset_code: string): Promise<{ success: boolean }> {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
-    const targetUrl = typeof window !== 'undefined' && window.location.hostname.includes('vercel.app')
-      ? '/api/send-reset'
-      : `${API_BASE_URL}/actions/send-reset`;
+  const isVercel = typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1';
+  const endpoints = isVercel
+    ? ['/api/send-reset', `${API_BASE_URL}/actions/send-reset`]
+    : [`${API_BASE_URL}/actions/send-reset`];
 
-    const res = await fetch(targetUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, reset_code }),
-      signal: controller.signal
-    });
-    clearTimeout(timer);
-    if (!res.ok) return { success: false };
-    return await res.json();
-  } catch (e) {
-    return { success: false };
+  for (const targetUrl of endpoints) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10000);
+      const res = await fetch(targetUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, reset_code }),
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.success) return data;
+      }
+    } catch (e) {}
   }
+  return { success: false };
 }

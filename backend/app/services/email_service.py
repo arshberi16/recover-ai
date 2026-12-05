@@ -4,6 +4,9 @@ import smtplib
 import urllib.request
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from dotenv import load_dotenv
+
+load_dotenv()
 
 def send_recovery_email(
     to_email: str,
@@ -78,7 +81,26 @@ def send_recovery_email(
     </html>
     """
 
-    return _dispatch_email(to_email, subject, html_content, from_sender, resend_api_key, smtp_host, smtp_port, smtp_user, smtp_pass)
+    return _dispatch_email(
+        to_email,
+        subject,
+        html_content,
+        from_sender,
+        resend_api_key,
+        smtp_host,
+        smtp_port,
+        smtp_user,
+        smtp_pass,
+        vercel_endpoint="send-recovery",
+        vercel_payload={
+            "email": to_email,
+            "name": customer_name,
+            "transaction_id": transaction_id,
+            "amount": amount,
+            "bank_name": bank_name,
+            "failure_reason": failure_reason,
+        },
+    )
 
 
 def send_receipt_confirmation_email(
@@ -145,28 +167,76 @@ def send_receipt_confirmation_email(
     </html>
     """
 
-    return _dispatch_email(to_email, subject, html_content, from_sender, resend_api_key, smtp_host, smtp_port, smtp_user, smtp_pass)
+    return _dispatch_email(
+        to_email,
+        subject,
+        html_content,
+        from_sender,
+        resend_api_key,
+        smtp_host,
+        smtp_port,
+        smtp_user,
+        smtp_pass,
+        vercel_endpoint="send-receipt",
+        vercel_payload={
+            "email": to_email,
+            "name": customer_name,
+            "transaction_id": transaction_id,
+            "amount": amount,
+            "receipt_number": receipt_number,
+        },
+    )
 
 
-def _dispatch_email(to_email, subject, html_content, from_sender, resend_api_key, smtp_host, smtp_port, smtp_user, smtp_pass):
-    # 1. Try Gmail / Standard SMTP if configured (delivers to ANY email address worldwide)
-    if smtp_user and smtp_pass and "gmail.com" in smtp_host:
+def _dispatch_email(
+    to_email,
+    subject,
+    html_content,
+    from_sender,
+    resend_api_key,
+    smtp_host,
+    smtp_port,
+    smtp_user,
+    smtp_pass,
+    vercel_endpoint=None,
+    vercel_payload=None,
+):
+    clean_to = (to_email or "").strip()
+    if not clean_to or "@" not in clean_to:
+        return {"sent": False, "error": "Invalid recipient email address", "recipient": clean_to}
+
+    errors = []
+
+    # 1. Try Gmail / Standard SMTP (STARTTLS 587, then SSL 465)
+    if smtp_user and smtp_pass and "gmail.com" in (smtp_host or ""):
+        msg = MIMEMultipart("alternative")
+        msg["Subject"] = subject
+        msg["From"] = f"RecoverAI Operations <{smtp_user}>"
+        msg["To"] = clean_to
+        msg.attach(MIMEText(html_content, "html"))
+
         try:
-            msg = MIMEMultipart("alternative")
-            msg["Subject"] = subject
-            msg["From"] = f"RecoverAI Operations <{smtp_user}>"
-            msg["To"] = to_email
-            msg.attach(MIMEText(html_content, "html"))
-
-            with smtplib.SMTP(smtp_host, int(smtp_port), timeout=4) as server:
+            with smtplib.SMTP(smtp_host, int(smtp_port or 587), timeout=8) as server:
                 server.starttls()
                 server.login(smtp_user, smtp_pass)
-                server.sendmail(smtp_user, to_email, msg.as_string())
+                server.sendmail(smtp_user, clean_to, msg.as_string())
 
-            print(f"Physical email sent via Gmail SMTP to {to_email}")
-            return {"sent": True, "provider": "Gmail SMTP", "recipient": to_email}
+            print(f"Physical email sent via Gmail SMTP (587) to {clean_to}")
+            return {"sent": True, "provider": "Gmail SMTP", "recipient": clean_to}
         except Exception as e:
-            print(f"Gmail SMTP dispatch error: {e}")
+            errors.append(f"Gmail SMTP 587: {e}")
+            print(f"Gmail SMTP 587 dispatch error: {e}")
+
+        try:
+            with smtplib.SMTP_SSL(smtp_host, 465, timeout=8) as server:
+                server.login(smtp_user, smtp_pass)
+                server.sendmail(smtp_user, clean_to, msg.as_string())
+
+            print(f"Physical email sent via Gmail SMTP_SSL (465) to {clean_to}")
+            return {"sent": True, "provider": "Gmail SMTP SSL", "recipient": clean_to}
+        except Exception as e:
+            errors.append(f"Gmail SMTP 465: {e}")
+            print(f"Gmail SMTP 465 dispatch error: {e}")
 
     # 2. Try Resend HTTP API if key provided
     if resend_api_key:
@@ -174,42 +244,51 @@ def _dispatch_email(to_email, subject, html_content, from_sender, resend_api_key
             url = "https://api.resend.com/emails"
             headers = {
                 "Authorization": f"Bearer {resend_api_key}",
-                "Content-Type": "application/json"
+                "Content-Type": "application/json",
+                "User-Agent": "RecoverAI/1.0",
             }
+            resend_from = os.getenv("RESEND_FROM_EMAIL")
+            if not resend_from:
+                resend_from = from_sender if (from_sender and "gmail.com" not in from_sender.lower()) else "RecoverAI Engine <onboarding@resend.dev>"
             payload = {
-                "from": from_sender,
-                "to": [to_email],
+                "from": resend_from,
+                "to": [clean_to],
                 "subject": subject,
-                "html": html_content
+                "html": html_content,
             }
             req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
-            with urllib.request.urlopen(req) as resp:
+            with urllib.request.urlopen(req, timeout=8) as resp:
                 if resp.status in [200, 201]:
-                    print(f"Physical email sent via Resend API to {to_email}")
-                    return {"sent": True, "provider": "Resend API", "recipient": to_email}
+                    print(f"Physical email sent via Resend API to {clean_to}")
+                    return {"sent": True, "provider": "Resend API", "recipient": clean_to}
         except Exception as e:
+            errors.append(f"Resend API: {e}")
             print(f"Resend API error: {e}")
 
-    # 3. Try Resend SMTP
-    if smtp_user and smtp_pass:
+    # 3. Try Vercel Serverless SMTP Relay if Render blocks outbound SMTP ports
+    if vercel_endpoint and vercel_payload:
+        vercel_base = os.getenv("VERCEL_EMAIL_BASE_URL", "https://recover-ai-gilt.vercel.app/api").rstrip("/")
         try:
-            msg = MIMEMultipart("alternative")
-            msg["Subject"] = subject
-            msg["From"] = from_sender
-            msg["To"] = to_email
-            msg.attach(MIMEText(html_content, "html"))
-
-            with smtplib.SMTP(smtp_host, int(smtp_port), timeout=4) as server:
-                server.starttls()
-                server.login(smtp_user, smtp_pass)
-                server.sendmail("onboarding@resend.dev", to_email, msg.as_string())
-
-            print(f"Physical email sent via Resend SMTP to {to_email}")
-            return {"sent": True, "provider": "Resend SMTP", "recipient": to_email}
+            relay_url = f"{vercel_base}/{vercel_endpoint}"
+            req = urllib.request.Request(
+                relay_url,
+                data=json.dumps(vercel_payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "User-Agent": "RecoverAI-Backend/1.0",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                body = json.loads(resp.read().decode("utf-8") or "{}")
+                if resp.status in [200, 201] and body.get("success"):
+                    print(f"Physical email sent via Vercel SMTP relay ({vercel_endpoint}) to {clean_to}")
+                    return {"sent": True, "provider": "Vercel SMTP Relay", "recipient": clean_to}
         except Exception as e:
-            print(f"SMTP dispatch error: {e}")
+            errors.append(f"Vercel Relay: {e}")
+            print(f"Vercel relay error: {e}")
 
-    return {"sent": False, "demo": True, "recipient": to_email}
+    return {"sent": False, "demo": True, "recipient": clean_to, "errors": errors}
 
 
 def send_otp_email(to_email: str, customer_name: str, otp_code: str) -> dict:
@@ -217,12 +296,12 @@ def send_otp_email(to_email: str, customer_name: str, otp_code: str) -> dict:
     Dispatches a 6-digit OTP verification email for new merchant account signups.
     """
     resend_api_key = os.getenv("RESEND_API_KEY")
-    smtp_host = os.getenv("SMTP_HOST", "smtp.resend.com")
+    smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com")
     smtp_port = os.getenv("SMTP_PORT", "587")
-    smtp_user = os.getenv("SMTP_USER", "resend")
-    smtp_pass = os.getenv("SMTP_PASSWORD") or resend_api_key
+    smtp_user = os.getenv("SMTP_USER", "recoveryai1909@gmail.com")
+    smtp_pass = os.getenv("SMTP_PASSWORD") or os.getenv("GMAIL_APP_PASSWORD", "")
 
-    from_sender = "RecoverAI Engine <onboarding@resend.dev>"
+    from_sender = f"RecoverAI Engine <{smtp_user}>"
     subject = f"{otp_code} is your RecoverAI Account Verification Code"
 
     html_content = f"""
@@ -264,7 +343,19 @@ def send_otp_email(to_email: str, customer_name: str, otp_code: str) -> dict:
     </html>
     """
 
-    return _dispatch_email(to_email, subject, html_content, from_sender, resend_api_key, smtp_host, smtp_port, smtp_user, smtp_pass)
+    return _dispatch_email(
+        to_email,
+        subject,
+        html_content,
+        from_sender,
+        resend_api_key,
+        smtp_host,
+        smtp_port,
+        smtp_user,
+        smtp_pass,
+        vercel_endpoint="send-reset",
+        vercel_payload={"email": to_email, "reset_code": otp_code},
+    )
 
 
 def send_welcome_email(to_email: str, customer_name: str) -> dict:
@@ -329,7 +420,19 @@ def send_welcome_email(to_email: str, customer_name: str) -> dict:
     """
 
     # Send directly to whichever email address the user typed when creating their account!
-    return _dispatch_email(to_email, subject, html_content, from_sender, resend_api_key, smtp_host, smtp_port, smtp_user, smtp_pass)
+    return _dispatch_email(
+        to_email,
+        subject,
+        html_content,
+        from_sender,
+        resend_api_key,
+        smtp_host,
+        smtp_port,
+        smtp_user,
+        smtp_pass,
+        vercel_endpoint="send-welcome",
+        vercel_payload={"email": to_email, "name": customer_name},
+    )
 
 
 def send_password_reset_email(to_email: str, reset_code: str) -> dict:
@@ -386,4 +489,16 @@ def send_password_reset_email(to_email: str, reset_code: str) -> dict:
     </html>
     """
 
-    return _dispatch_email(to_email, subject, html_content, from_sender, resend_api_key, smtp_host, smtp_port, smtp_user, smtp_pass)
+    return _dispatch_email(
+        to_email,
+        subject,
+        html_content,
+        from_sender,
+        resend_api_key,
+        smtp_host,
+        smtp_port,
+        smtp_user,
+        smtp_pass,
+        vercel_endpoint="send-reset",
+        vercel_payload={"email": to_email, "reset_code": reset_code},
+    )

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Sparkles, 
   ShieldAlert, 
@@ -31,18 +31,28 @@ export const TransactionDetailDrawer: React.FC<TransactionDetailDrawerProps> = (
 }) => {
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [actionStatus, setActionStatus] = useState<string | null>(null);
+  const [recipientEmail, setRecipientEmail] = useState<string>('');
+
+  useEffect(() => {
+    setRecipientEmail(transaction?.customer?.email || '');
+    setActionStatus(null);
+  }, [transaction?.transaction_id]);
 
   if (!transaction) return null;
 
+  const loggedInEmail = typeof window !== 'undefined' ? localStorage.getItem('recoverai_user_email') || '' : '';
+  const hasRealUserEmail = loggedInEmail.includes('@') && !['test@recoverai.io', 'admin@recoverai.io'].includes(loggedInEmail.toLowerCase());
+
   const handleAction = async (actionType: string) => {
     setLoadingAction(actionType);
+    const targetEmail = recipientEmail.trim() || transaction.customer?.email;
     try {
       const res = await executeRecoveryAction(
         transaction.transaction_id, 
         actionType,
         undefined,
         {
-          email: transaction.customer?.email,
+          email: targetEmail,
           name: transaction.customer?.name,
           amount: transaction.amount,
           bank_name: (transaction as any).bank_name || (transaction as any).bank || 'HDFC Bank',
@@ -217,6 +227,33 @@ export const TransactionDetailDrawer: React.FC<TransactionDetailDrawerProps> = (
         {/* OPERATIONAL RECOVERY TRIGGER BUTTONS */}
         <div className="space-y-3 pt-2">
           <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">Execute Gateway Retry & Recovery Actions</h4>
+
+          {/* Editable Recipient Email for Recovery Link & Receipt Testing */}
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/70 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                <Mail className="w-3.5 h-3.5 text-blue-500" />
+                Recipient Email (Recovery Link / Receipt)
+              </label>
+              {hasRealUserEmail && recipientEmail !== loggedInEmail && (
+                <button
+                  type="button"
+                  onClick={() => setRecipientEmail(loggedInEmail)}
+                  className="text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  Use my email ({loggedInEmail})
+                </button>
+              )}
+            </div>
+            <input
+              type="email"
+              value={recipientEmail}
+              onChange={(e) => setRecipientEmail(e.target.value)}
+              placeholder="Enter recipient email to test inbox delivery..."
+              className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+
           <div className="grid grid-cols-2 gap-3">
             <Button
               variant="primary"

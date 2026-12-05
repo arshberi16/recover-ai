@@ -151,9 +151,32 @@ export const CustomerPayPage: React.FC = () => {
     setReceiptNumber(generatedReceiptNum);
 
     try {
-      // 1. Dispatch Vercel Serverless Payment Receipt Email
-      if (typeof window !== 'undefined') {
-        fetch('/api/send-receipt', {
+      let receiptSentViaVercel = false;
+
+      // 1. Dispatch Vercel Serverless Payment Receipt Email when hosted on Vercel
+      if (typeof window !== 'undefined' && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+        try {
+          const vercelResp = await fetch('/api/send-receipt', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: targetEmail,
+              name: transaction.customer?.name || 'Valued Customer',
+              transaction_id: transaction.transaction_id,
+              amount: transaction.amount,
+              receipt_number: generatedReceiptNum
+            })
+          });
+          if (vercelResp.ok) {
+            const vd = await vercelResp.json().catch(() => ({}));
+            if (vd?.success) receiptSentViaVercel = true;
+          }
+        } catch (e) {}
+      }
+
+      // 2. Fallback to Backend API Payment Receipt Endpoint if Vercel mailer wasn't used
+      if (!receiptSentViaVercel) {
+        await fetch(`${API_BASE_URL}/actions/send-receipt`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -166,19 +189,6 @@ export const CustomerPayPage: React.FC = () => {
         }).catch(() => {});
       }
 
-      // 2. Dispatch Backend API Payment Receipt Endpoint Fallback
-      fetch(`${API_BASE_URL}/actions/send-receipt`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: targetEmail,
-          name: transaction.customer?.name || 'Valued Customer',
-          transaction_id: transaction.transaction_id,
-          amount: transaction.amount,
-          receipt_number: generatedReceiptNum
-        })
-      }).catch(() => {});
-
       await executeRecoveryAction(
         transaction.transaction_id, 
         'RETRY_PAYMENT', 
@@ -188,7 +198,8 @@ export const CustomerPayPage: React.FC = () => {
           name: transaction.customer?.name || 'Valued Customer',
           amount: transaction.amount,
           bank_name: (transaction as any).bank_name || (transaction as any).bank || 'HDFC Bank',
-          failure_reason: transaction.failure_reason
+          failure_reason: transaction.failure_reason,
+          skip_email: true
         }
       );
       setPaymentSuccess(true);

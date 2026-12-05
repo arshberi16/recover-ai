@@ -79,8 +79,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose }) => {
     const code = Math.floor(100000 + Math.random() * 900000).toString();
     setGeneratedResetCode(code);
 
-    await sendResetCodeEmail(email, code);
+    const res = await sendResetCodeEmail(email, code);
     setSendingReset(false);
+
+    if (!res?.success) {
+      setErrorMsg('Unable to deliver reset email right now. Please verify the email address or try again in a moment.');
+      return;
+    }
 
     setResetStep('enter_new_pass');
     setSuccessMsg(`6-digit Password Reset code dispatched to ${email}. Check your inbox!`);

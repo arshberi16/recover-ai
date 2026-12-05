@@ -107,6 +107,8 @@ class ActionRequest(BaseModel):
     action_type: str
     notes: Optional[str] = None
     user_id: Optional[str] = None
+    recipient_email: Optional[str] = None
+    skip_email: Optional[bool] = False
 
 class ActionResponse(BaseModel):
     success: bool

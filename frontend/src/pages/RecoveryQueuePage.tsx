@@ -25,6 +25,7 @@ export const RecoveryQueuePage: React.FC<RecoveryQueuePageProps> = ({ onSelectTr
   const [loading, setLoading] = useState(true);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [batchActionLoading, setBatchActionLoading] = useState(false);
+  const [rowLoadingId, setRowLoadingId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const loadQueue = async () => {
@@ -56,12 +57,25 @@ export const RecoveryQueuePage: React.FC<RecoveryQueuePageProps> = ({ onSelectTr
     }
   };
 
-  const handleSingleAction = async (e: React.MouseEvent, txnId: string, actionType: string) => {
+  const handleSingleAction = async (e: React.MouseEvent, txn: Transaction, actionType: string) => {
     e.stopPropagation();
-    const res = await executeRecoveryAction(txnId, actionType);
-    setToastMessage(res.message);
-    setQueue(prev => prev.map(t => t.transaction_id === txnId ? { ...t, status: 'Pending Retry' } : t));
-    setTimeout(() => setToastMessage(null), 4000);
+    setRowLoadingId(txn.transaction_id);
+    try {
+      const res = await executeRecoveryAction(txn.transaction_id, actionType, undefined, {
+        email: txn.customer?.email,
+        name: txn.customer?.name,
+        amount: txn.amount,
+        bank_name: (txn as any).bank_name || (txn as any).bank || 'HDFC Bank',
+        failure_reason: txn.failure_reason
+      });
+      setToastMessage(res.message);
+      setQueue(prev => prev.map(t => t.transaction_id === txn.transaction_id ? { ...t, status: 'Pending Retry' } : t));
+    } catch (err: any) {
+      setToastMessage(`Error: ${err.message}`);
+    } finally {
+      setRowLoadingId(null);
+      setTimeout(() => setToastMessage(null), 5000);
+    }
   };
 
   const handleBatchRetry = async () => {
@@ -284,15 +298,17 @@ export const RecoveryQueuePage: React.FC<RecoveryQueuePageProps> = ({ onSelectTr
                           <Button
                             variant="primary"
                             size="sm"
-                            onClick={(e) => handleSingleAction(e, t.transaction_id, 'Retry Payment')}
+                            loading={rowLoadingId === t.transaction_id}
+                            onClick={(e) => handleSingleAction(e, t, 'Retry Payment')}
                           >
                             Retry
                           </Button>
                           <Button
                             variant="outline"
                             size="sm"
+                            loading={rowLoadingId === t.transaction_id}
                             icon={<Mail className="w-3.5 h-3.5 text-blue-500" />}
-                            onClick={(e) => handleSingleAction(e, t.transaction_id, 'SEND_EMAIL_REMINDER')}
+                            onClick={(e) => handleSingleAction(e, t, 'SEND_EMAIL_REMINDER')}
                           >
                             Email
                           </Button>
